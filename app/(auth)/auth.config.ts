@@ -15,6 +15,9 @@ export const authConfig = {
       const isOnChat = nextUrl.pathname.startsWith('/');
       const isOnRegister = nextUrl.pathname.startsWith('/register');
       const isOnLogin = nextUrl.pathname.startsWith('/login');
+      const isOnApi =
+        nextUrl.pathname.startsWith('/api/') &&
+        !nextUrl.pathname.startsWith('/api/auth/');
 
       if (isLoggedIn && (isOnLogin || isOnRegister)) {
         return Response.redirect(new URL('/', nextUrl as unknown as URL));
@@ -26,6 +29,9 @@ export const authConfig = {
 
       if (isOnChat) {
         if (isLoggedIn) return true;
+        if (isOnApi) {
+          return Response.json('Unauthorized!', { status: 401 });
+        }
         return false; // Redirect unauthenticated users to login page
       }
 

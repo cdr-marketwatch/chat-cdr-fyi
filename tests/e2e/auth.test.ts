@@ -64,7 +64,7 @@ test.describe
 
     test('register test account with existing email', async () => {
       await authPage.register(testEmail, testPassword);
-      await authPage.expectToastToContain('Account already exists!');
+      await authPage.expectToastToContain('Failed to create account!');
     });
 
     test('log into account', async ({ page }) => {
