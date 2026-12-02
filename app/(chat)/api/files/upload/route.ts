@@ -17,6 +17,26 @@ const FileSchema = z.object({
     }),
 });
 
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const JPEG_SIGNATURE = [0xff, 0xd8, 0xff];
+
+function startsWith(bytes: Uint8Array, signature: Array<number>) {
+  return (
+    bytes.length >= signature.length &&
+    signature.every((byte, index) => bytes[index] === byte)
+  );
+}
+
+function detectImageType(bytes: Uint8Array) {
+  if (startsWith(bytes, PNG_SIGNATURE)) {
+    return { contentType: 'image/png', extension: 'png' } as const;
+  }
+  if (startsWith(bytes, JPEG_SIGNATURE)) {
+    return { contentType: 'image/jpeg', extension: 'jpg' } as const;
+  }
+  return null;
+}
+
 export async function POST(request: Request) {
   const session = await auth();
 
@@ -46,14 +66,28 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: errorMessage }, { status: 400 });
     }
 
-    // Get filename from formData since Blob doesn't have name property
-    const filename = (formData.get('file') as File).name;
     const fileBuffer = await file.arrayBuffer();
+    const imageType = detectImageType(new Uint8Array(fileBuffer));
+
+    if (!imageType) {
+      return NextResponse.json(
+        { error: 'File type should be JPEG or PNG' },
+        { status: 400 },
+      );
+    }
 
     try {
-      const data = await put(`${filename}`, fileBuffer, {
-        access: 'public',
-      });
+      // The client filename is never used: the served content type would
+      // otherwise follow its extension.
+      const data = await put(
+        `${crypto.randomUUID()}.${imageType.extension}`,
+        fileBuffer,
+        {
+          access: 'public',
+          contentType: imageType.contentType,
+          addRandomSuffix: true,
+        },
+      );
 
       return NextResponse.json(data);
     } catch (error) {
