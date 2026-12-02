@@ -1,5 +1,8 @@
 import { auth } from '@/app/(auth)/auth';
-import { getSuggestionsByDocumentId } from '@/lib/db/queries';
+import {
+  getDocumentById,
+  getSuggestionsByDocumentId,
+} from '@/lib/db/queries';
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -15,19 +18,20 @@ export async function GET(request: Request) {
     return new Response('Unauthorized', { status: 401 });
   }
 
-  const suggestions = await getSuggestionsByDocumentId({
-    documentId,
-  });
+  const document = await getDocumentById({ id: documentId });
 
-  const [suggestion] = suggestions;
-
-  if (!suggestion) {
+  if (!document) {
     return Response.json([], { status: 200 });
   }
 
-  if (suggestion.userId !== session.user.id) {
+  if (document.userId !== session.user.id) {
     return new Response('Unauthorized', { status: 401 });
   }
+
+  const suggestions = await getSuggestionsByDocumentId({
+    documentId: document.id,
+    userId: session.user.id,
+  });
 
   return Response.json(suggestions, { status: 200 });
 }
