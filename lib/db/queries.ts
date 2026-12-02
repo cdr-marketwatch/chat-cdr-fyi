@@ -345,14 +345,21 @@ export async function saveSuggestions({
 
 export async function getSuggestionsByDocumentId({
   documentId,
+  userId,
 }: {
   documentId: string;
+  userId: string;
 }) {
   try {
     return await db
       .select()
       .from(suggestion)
-      .where(and(eq(suggestion.documentId, documentId)));
+      .where(
+        and(
+          eq(suggestion.documentId, documentId),
+          eq(suggestion.userId, userId),
+        ),
+      );
   } catch (error) {
     console.error(
       'Failed to get suggestions by document version from database',
