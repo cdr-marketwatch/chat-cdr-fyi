@@ -1,5 +1,8 @@
 import { auth } from '@/app/(auth)/auth';
-import { getSuggestionsByDocumentId } from '@/lib/db/queries';
+import {
+  getDocumentWithOwnerById,
+  getSuggestionsByDocumentId,
+} from '@/lib/db/queries';
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -11,23 +14,23 @@ export async function GET(request: Request) {
 
   const session = await auth();
 
-  if (!session || !session.user) {
+  if (!session?.user?.id) {
+    return new Response('Unauthorized', { status: 401 });
+  }
+
+  const documentWithOwner = await getDocumentWithOwnerById({ id: documentId });
+
+  if (!documentWithOwner) {
+    return Response.json([], { status: 200 });
+  }
+
+  if (documentWithOwner.ownerVersion.userId !== session.user.id) {
     return new Response('Unauthorized', { status: 401 });
   }
 
   const suggestions = await getSuggestionsByDocumentId({
     documentId,
   });
-
-  const [suggestion] = suggestions;
-
-  if (!suggestion) {
-    return Response.json([], { status: 200 });
-  }
-
-  if (suggestion.userId !== session.user.id) {
-    return new Response('Unauthorized', { status: 401 });
-  }
 
   return Response.json(suggestions, { status: 200 });
 }
