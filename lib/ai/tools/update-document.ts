@@ -1,7 +1,7 @@
 import { DataStreamWriter, tool } from 'ai';
 import { Session } from 'next-auth';
 import { z } from 'zod';
-import { getDocumentById, saveDocument } from '@/lib/db/queries';
+import { getOwnedDocumentById } from '@/lib/db/queries';
 import { documentHandlersByArtifactKind } from '@/lib/artifacts/server';
 
 interface UpdateDocumentProps {
@@ -19,18 +19,23 @@ export const updateDocument = ({ session, dataStream }: UpdateDocumentProps) =>
         .describe('The description of changes that need to be made'),
     }),
     execute: async ({ id, description }) => {
-      const document = await getDocumentById({ id });
+      const userId = session.user?.id;
 
-      if (!document) {
-        return {
-          error: 'Document not found',
-        };
+      if (!userId) {
+        return { error: 'Unauthorized' };
       }
 
-      dataStream.writeData({
-        type: 'clear',
-        content: document.title,
-      });
+      const result = await getOwnedDocumentById({ id, userId });
+
+      if (result.status === 'not_found') {
+        return { error: 'Document not found' };
+      }
+
+      if (result.status === 'forbidden') {
+        return { error: 'Forbidden' };
+      }
+
+      const { document, ownership } = result;
 
       const documentHandler = documentHandlersByArtifactKind.find(
         (documentHandlerByArtifactKind) =>
@@ -41,14 +46,24 @@ export const updateDocument = ({ session, dataStream }: UpdateDocumentProps) =>
         throw new Error(`No document handler found for kind: ${document.kind}`);
       }
 
-      await documentHandler.onUpdateDocument({
+      dataStream.writeData({
+        type: 'clear',
+        content: document.title,
+      });
+
+      const saved = await documentHandler.onUpdateDocument({
         document,
+        ownership,
         description,
         dataStream,
         session,
       });
 
       dataStream.writeData({ type: 'finish', content: '' });
+
+      if (!saved) {
+        return { error: 'Forbidden' };
+      }
 
       return {
         id,

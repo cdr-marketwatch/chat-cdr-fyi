@@ -5,7 +5,11 @@ import { textDocumentHandler } from '@/artifacts/text/server';
 import { ArtifactKind } from '@/components/artifact';
 import { DataStreamWriter } from 'ai';
 import { Document } from '../db/schema';
-import { saveDocument } from '../db/queries';
+import {
+  type DocumentOwnership,
+  saveDocument,
+  saveDocumentForOwner,
+} from '../db/queries';
 import { Session } from 'next-auth';
 
 export interface SaveDocumentProps {
@@ -30,10 +34,15 @@ export interface UpdateDocumentCallbackProps {
   session: Session;
 }
 
+export interface UpdateOwnedDocumentProps extends UpdateDocumentCallbackProps {
+  ownership: DocumentOwnership;
+}
+
 export interface DocumentHandler<T = ArtifactKind> {
   kind: T;
   onCreateDocument: (args: CreateDocumentCallbackProps) => Promise<void>;
-  onUpdateDocument: (args: UpdateDocumentCallbackProps) => Promise<void>;
+  /** Resolves to false when the new version was not saved for the owner. */
+  onUpdateDocument: (args: UpdateOwnedDocumentProps) => Promise<boolean>;
 }
 
 export function createDocumentHandler<T extends ArtifactKind>(config: {
@@ -63,7 +72,14 @@ export function createDocumentHandler<T extends ArtifactKind>(config: {
 
       return;
     },
-    onUpdateDocument: async (args: UpdateDocumentCallbackProps) => {
+    onUpdateDocument: async (args: UpdateOwnedDocumentProps) => {
+      if (
+        args.document.id !== args.ownership.id ||
+        args.session?.user?.id !== args.ownership.userId
+      ) {
+        return false;
+      }
+
       const draftContent = await config.onUpdateDocument({
         document: args.document,
         description: args.description,
@@ -71,17 +87,14 @@ export function createDocumentHandler<T extends ArtifactKind>(config: {
         session: args.session,
       });
 
-      if (args.session?.user?.id) {
-        await saveDocument({
-          id: args.document.id,
-          title: args.document.title,
-          content: draftContent,
-          kind: config.kind,
-          userId: args.session.user.id,
-        });
-      }
+      const savedDocument = await saveDocumentForOwner({
+        ownership: args.ownership,
+        title: args.document.title,
+        content: draftContent,
+        kind: config.kind,
+      });
 
-      return;
+      return Boolean(savedDocument);
     },
   };
 }

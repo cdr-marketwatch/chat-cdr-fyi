@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Session } from 'next-auth';
 import { DataStreamWriter, streamObject, tool } from 'ai';
-import { getDocumentById, saveSuggestions } from '@/lib/db/queries';
+import { getOwnedDocumentById, saveSuggestionsForOwner } from '@/lib/db/queries';
 import { Suggestion } from '@/lib/db/schema';
 import { generateUUID } from '@/lib/utils';
 import { myProvider } from '../providers';
@@ -23,13 +23,26 @@ export const requestSuggestions = ({
         .describe('The ID of the document to request edits'),
     }),
     execute: async ({ documentId }) => {
-      const document = await getDocumentById({ id: documentId });
+      const userId = session.user?.id;
 
-      if (!document || !document.content) {
+      if (!userId) {
+        return { error: 'Unauthorized' };
+      }
+
+      const result = await getOwnedDocumentById({ id: documentId, userId });
+
+      if (result.status === 'forbidden') {
+        return { error: 'Forbidden' };
+      }
+
+      if (result.status === 'not_found' || !result.document.content) {
         return {
           error: 'Document not found',
         };
       }
+
+      const { document, ownership } = result;
+      const content = document.content ?? '';
 
       const suggestions: Array<
         Omit<Suggestion, 'userId' | 'createdAt' | 'documentCreatedAt'>
@@ -39,7 +52,7 @@ export const requestSuggestions = ({
         model: myProvider.languageModel('artifact-model'),
         system:
           'You are a help writing assistant. Given a piece of writing, please offer suggestions to improve the piece of writing and describe the change. It is very important for the edits to contain full sentences instead of just words. Max 5 suggestions.',
-        prompt: document.content,
+        prompt: content,
         output: 'array',
         schema: z.object({
           originalSentence: z.string().describe('The original sentence'),
@@ -66,17 +79,17 @@ export const requestSuggestions = ({
         suggestions.push(suggestion);
       }
 
-      if (session.user?.id) {
-        const userId = session.user.id;
+      const saved = await saveSuggestionsForOwner({
+        ownership,
+        suggestions: suggestions.map((suggestion) => ({
+          ...suggestion,
+          createdAt: new Date(),
+          documentCreatedAt: document.createdAt,
+        })),
+      });
 
-        await saveSuggestions({
-          suggestions: suggestions.map((suggestion) => ({
-            ...suggestion,
-            userId,
-            createdAt: new Date(),
-            documentCreatedAt: document.createdAt,
-          })),
-        });
+      if (!saved) {
+        return { error: 'Forbidden' };
       }
 
       return {
