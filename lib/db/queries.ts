@@ -345,14 +345,21 @@ export async function saveSuggestions({
 
 export async function getSuggestionsByDocumentId({
   documentId,
+  userId,
 }: {
   documentId: string;
+  userId: string;
 }) {
   try {
     return await db
       .select()
       .from(suggestion)
-      .where(and(eq(suggestion.documentId, documentId)));
+      .where(
+        and(
+          eq(suggestion.documentId, documentId),
+          eq(suggestion.userId, userId),
+        ),
+      );
   } catch (error) {
     console.error(
       'Failed to get suggestions by document version from database',
@@ -372,34 +379,59 @@ export async function getMessageById({ id }: { id: string }) {
 
 export async function deleteMessagesByChatIdAfterTimestamp({
   chatId,
+  userId,
   timestamp,
 }: {
   chatId: string;
+  userId: string;
   timestamp: Date;
 }) {
   try {
-    const messagesToDelete = await db
-      .select({ id: message.id })
-      .from(message)
-      .where(
-        and(eq(message.chatId, chatId), gte(message.createdAt, timestamp)),
-      );
+    return await db.transaction(async (tx) => {
+      const [ownedChat] = await tx
+        .select({ id: chat.id })
+        .from(chat)
+        .where(and(eq(chat.id, chatId), eq(chat.userId, userId)))
+        .for('update');
 
-    const messageIds = messagesToDelete.map((message) => message.id);
+      if (!ownedChat) {
+        return false;
+      }
 
-    if (messageIds.length > 0) {
-      await db
-        .delete(vote)
+      const messagesToDelete = await tx
+        .select({ id: message.id })
+        .from(message)
         .where(
-          and(eq(vote.chatId, chatId), inArray(vote.messageId, messageIds)),
+          and(
+            eq(message.chatId, ownedChat.id),
+            gte(message.createdAt, timestamp),
+          ),
         );
 
-      return await db
-        .delete(message)
-        .where(
-          and(eq(message.chatId, chatId), inArray(message.id, messageIds)),
-        );
-    }
+      const messageIds = messagesToDelete.map((message) => message.id);
+
+      if (messageIds.length > 0) {
+        await tx
+          .delete(vote)
+          .where(
+            and(
+              eq(vote.chatId, ownedChat.id),
+              inArray(vote.messageId, messageIds),
+            ),
+          );
+
+        await tx
+          .delete(message)
+          .where(
+            and(
+              eq(message.chatId, ownedChat.id),
+              inArray(message.id, messageIds),
+            ),
+          );
+      }
+
+      return true;
+    });
   } catch (error) {
     console.error(
       'Failed to delete messages by id after timestamp from database',
@@ -410,13 +442,19 @@ export async function deleteMessagesByChatIdAfterTimestamp({
 
 export async function updateChatVisiblityById({
   chatId,
+  userId,
   visibility,
 }: {
   chatId: string;
+  userId: string;
   visibility: 'private' | 'public';
 }) {
   try {
-    return await db.update(chat).set({ visibility }).where(eq(chat.id, chatId));
+    return await db
+      .update(chat)
+      .set({ visibility })
+      .where(and(eq(chat.id, chatId), eq(chat.userId, userId)))
+      .returning({ id: chat.id });
   } catch (error) {
     console.error('Failed to update chat visibility in database');
     throw error;

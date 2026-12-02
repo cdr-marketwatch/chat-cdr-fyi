@@ -3,6 +3,7 @@
 import { generateText, Message } from 'ai';
 import { cookies } from 'next/headers';
 
+import { auth } from '@/app/(auth)/auth';
 import {
   deleteMessagesByChatIdAfterTimestamp,
   getMessageById,
@@ -35,12 +36,27 @@ export async function generateTitleFromUserMessage({
 }
 
 export async function deleteTrailingMessages({ id }: { id: string }) {
+  const session = await auth();
+
+  if (!session?.user?.id) {
+    throw new Error('Unauthorized');
+  }
+
   const [message] = await getMessageById({ id });
 
-  await deleteMessagesByChatIdAfterTimestamp({
+  if (!message) {
+    throw new Error('Not Found');
+  }
+
+  const deleted = await deleteMessagesByChatIdAfterTimestamp({
     chatId: message.chatId,
+    userId: session.user.id,
     timestamp: message.createdAt,
   });
+
+  if (!deleted) {
+    throw new Error('Forbidden');
+  }
 }
 
 export async function updateChatVisibility({
@@ -50,5 +66,23 @@ export async function updateChatVisibility({
   chatId: string;
   visibility: VisibilityType;
 }) {
-  await updateChatVisiblityById({ chatId, visibility });
+  const session = await auth();
+
+  if (!session?.user?.id) {
+    throw new Error('Unauthorized');
+  }
+
+  if (visibility !== 'private' && visibility !== 'public') {
+    throw new Error('Invalid visibility');
+  }
+
+  const updated = await updateChatVisiblityById({
+    chatId,
+    userId: session.user.id,
+    visibility,
+  });
+
+  if (updated.length === 0) {
+    throw new Error('Forbidden');
+  }
 }
