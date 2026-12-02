@@ -19,6 +19,7 @@ import {
   chat,
   type User,
   document,
+  type Document,
   type Suggestion,
   suggestion,
   message,
@@ -301,6 +302,80 @@ export async function getDocumentById({ id }: { id: string }) {
   }
 }
 
+export type DocumentOwnerVersion = Pick<Document, 'id' | 'createdAt' | 'userId'>;
+
+// The first version of a document records who owns it; later versions do not
+// change ownership.
+export async function getDocumentWithOwnerById({ id }: { id: string }) {
+  const versions = await getDocumentsById({ id });
+  const ownerVersion = versions.at(0);
+  const latestVersion = versions.at(-1);
+
+  if (!ownerVersion || !latestVersion) {
+    return null;
+  }
+
+  return { ownerVersion, document: latestVersion };
+}
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// Locks the ownership record checked earlier, so the write is refused if the
+// document was deleted or recreated by someone else in the meantime.
+async function lockDocumentOwner(
+  tx: Transaction,
+  ownerVersion: DocumentOwnerVersion,
+) {
+  const [lockedOwner] = await tx
+    .select({ id: document.id })
+    .from(document)
+    .where(
+      and(
+        eq(document.id, ownerVersion.id),
+        eq(document.createdAt, ownerVersion.createdAt),
+        eq(document.userId, ownerVersion.userId),
+      ),
+    )
+    .for('update');
+
+  if (!lockedOwner) {
+    throw new Error('Document owner changed');
+  }
+}
+
+export async function saveDocumentVersion({
+  ownerVersion,
+  title,
+  kind,
+  content,
+}: {
+  ownerVersion: DocumentOwnerVersion;
+  title: string;
+  kind: ArtifactKind;
+  content: string;
+}) {
+  try {
+    return await db.transaction(async (tx) => {
+      await lockDocumentOwner(tx, ownerVersion);
+
+      return await tx
+        .insert(document)
+        .values({
+          id: ownerVersion.id,
+          title,
+          kind,
+          content,
+          userId: ownerVersion.userId,
+          createdAt: new Date(),
+        })
+        .returning();
+    });
+  } catch (error) {
+    console.error('Failed to save document version in database');
+    throw error;
+  }
+}
+
 export async function deleteDocumentsByIdAfterTimestamp({
   id,
   timestamp,
@@ -339,6 +414,35 @@ export async function saveSuggestions({
     return await db.insert(suggestion).values(suggestions);
   } catch (error) {
     console.error('Failed to save suggestions in database');
+    throw error;
+  }
+}
+
+export async function saveDocumentSuggestions({
+  ownerVersion,
+  suggestions,
+}: {
+  ownerVersion: DocumentOwnerVersion;
+  suggestions: Array<Omit<Suggestion, 'userId'>>;
+}) {
+  if (suggestions.length === 0) {
+    return;
+  }
+
+  try {
+    return await db.transaction(async (tx) => {
+      await lockDocumentOwner(tx, ownerVersion);
+
+      return await tx.insert(suggestion).values(
+        suggestions.map((documentSuggestion) => ({
+          ...documentSuggestion,
+          documentId: ownerVersion.id,
+          userId: ownerVersion.userId,
+        })),
+      );
+    });
+  } catch (error) {
+    console.error('Failed to save document suggestions in database');
     throw error;
   }
 }

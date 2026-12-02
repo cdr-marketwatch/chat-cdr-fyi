@@ -1,7 +1,7 @@
 import { DataStreamWriter, tool } from 'ai';
 import { Session } from 'next-auth';
 import { z } from 'zod';
-import { getDocumentById, saveDocument } from '@/lib/db/queries';
+import { getDocumentWithOwnerById } from '@/lib/db/queries';
 import { documentHandlersByArtifactKind } from '@/lib/artifacts/server';
 
 interface UpdateDocumentProps {
@@ -19,11 +19,19 @@ export const updateDocument = ({ session, dataStream }: UpdateDocumentProps) =>
         .describe('The description of changes that need to be made'),
     }),
     execute: async ({ id, description }) => {
-      const document = await getDocumentById({ id });
+      const documentWithOwner = await getDocumentWithOwnerById({ id });
 
-      if (!document) {
+      if (!documentWithOwner) {
         return {
           error: 'Document not found',
+        };
+      }
+
+      const { ownerVersion, document } = documentWithOwner;
+
+      if (!session.user?.id || ownerVersion.userId !== session.user.id) {
+        return {
+          error: 'Forbidden',
         };
       }
 
@@ -42,6 +50,7 @@ export const updateDocument = ({ session, dataStream }: UpdateDocumentProps) =>
       }
 
       await documentHandler.onUpdateDocument({
+        ownerVersion,
         document,
         description,
         dataStream,
