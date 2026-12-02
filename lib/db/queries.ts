@@ -19,6 +19,7 @@ import {
   chat,
   type User,
   document,
+  type Document,
   type Suggestion,
   suggestion,
   message,
@@ -286,17 +287,133 @@ export async function getDocumentsById({ id }: { id: string }) {
   }
 }
 
-export async function getDocumentById({ id }: { id: string }) {
-  try {
-    const [selectedDocument] = await db
-      .select()
-      .from(document)
-      .where(eq(document.id, id))
-      .orderBy(desc(document.createdAt));
+export interface DocumentOwnership {
+  id: string;
+  userId: string;
+  createdAt: Date;
+}
 
-    return selectedDocument;
+export type OwnedDocumentResult =
+  | { status: 'not_found' }
+  | { status: 'forbidden' }
+  | { status: 'ok'; document: Document; ownership: DocumentOwnership };
+
+// The earliest version of a document determines its owner.
+export async function getOwnedDocumentById({
+  id,
+  userId,
+}: {
+  id: string;
+  userId: string;
+}): Promise<OwnedDocumentResult> {
+  const versions = await getDocumentsById({ id });
+  const original = versions.at(0);
+  const latest = versions.at(-1);
+
+  if (!original || !latest) {
+    return { status: 'not_found' };
+  }
+
+  if (original.userId !== userId) {
+    return { status: 'forbidden' };
+  }
+
+  return {
+    status: 'ok',
+    document: latest,
+    ownership: {
+      id: original.id,
+      userId: original.userId,
+      createdAt: original.createdAt,
+    },
+  };
+}
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// Locks the earliest version so it cannot be deleted (and the id re-created by
+// another user) before the caller's write commits, and confirms it is still the
+// version that was authorized.
+async function lockOwnership(tx: Transaction, ownership: DocumentOwnership) {
+  const [original] = await tx
+    .select({ userId: document.userId, createdAt: document.createdAt })
+    .from(document)
+    .where(eq(document.id, ownership.id))
+    .orderBy(asc(document.createdAt))
+    .limit(1)
+    .for('update');
+
+  return (
+    original !== undefined &&
+    original.userId === ownership.userId &&
+    original.createdAt.getTime() === ownership.createdAt.getTime()
+  );
+}
+
+export async function saveDocumentForOwner({
+  ownership,
+  title,
+  kind,
+  content,
+}: {
+  ownership: DocumentOwnership;
+  title: string;
+  kind: ArtifactKind;
+  content: string;
+}) {
+  try {
+    return await db.transaction(async (tx) => {
+      if (!(await lockOwnership(tx, ownership))) {
+        return null;
+      }
+
+      const [savedDocument] = await tx
+        .insert(document)
+        .values({
+          id: ownership.id,
+          title,
+          kind,
+          content,
+          userId: ownership.userId,
+          createdAt: new Date(),
+        })
+        .returning();
+
+      return savedDocument;
+    });
   } catch (error) {
-    console.error('Failed to get document by id from database');
+    console.error('Failed to save document in database');
+    throw error;
+  }
+}
+
+export async function saveSuggestionsForOwner({
+  ownership,
+  suggestions,
+}: {
+  ownership: DocumentOwnership;
+  suggestions: Array<Omit<Suggestion, 'userId'>>;
+}) {
+  try {
+    return await db.transaction(async (tx) => {
+      if (!(await lockOwnership(tx, ownership))) {
+        return false;
+      }
+
+      if (suggestions.length > 0) {
+        await tx.insert(suggestion).values(
+          suggestions.map((item) => ({
+            ...item,
+            documentId: ownership.id,
+            userId: ownership.userId,
+          })),
+        );
+      }
+
+      return true;
+    });
+  } catch (error) {
+    console.error('Failed to save suggestions in database');
     throw error;
   }
 }
@@ -330,29 +447,23 @@ export async function deleteDocumentsByIdAfterTimestamp({
   }
 }
 
-export async function saveSuggestions({
-  suggestions,
-}: {
-  suggestions: Array<Suggestion>;
-}) {
-  try {
-    return await db.insert(suggestion).values(suggestions);
-  } catch (error) {
-    console.error('Failed to save suggestions in database');
-    throw error;
-  }
-}
-
 export async function getSuggestionsByDocumentId({
   documentId,
+  userId,
 }: {
   documentId: string;
+  userId: string;
 }) {
   try {
     return await db
       .select()
       .from(suggestion)
-      .where(and(eq(suggestion.documentId, documentId)));
+      .where(
+        and(
+          eq(suggestion.documentId, documentId),
+          eq(suggestion.userId, userId),
+        ),
+      );
   } catch (error) {
     console.error(
       'Failed to get suggestions by document version from database',
