@@ -1,14 +1,22 @@
 'use server';
 
+import { headers } from 'next/headers';
 import { z } from 'zod';
 
 import { createUser, getUser } from '@/lib/db/queries';
 
 import { signIn } from './auth';
+import { reserveRegistrationAttempt } from './rate-limit';
 
 const authFormSchema = z.object({
   email: z.string().email(),
   password: z.string().min(6),
+});
+
+// bcrypt only uses the first 72 bytes of a password.
+const registerFormSchema = z.object({
+  email: z.string().email().max(64),
+  password: z.string().min(8).max(72),
 });
 
 export interface LoginActionState {
@@ -42,13 +50,7 @@ export const login = async (
 };
 
 export interface RegisterActionState {
-  status:
-    | 'idle'
-    | 'in_progress'
-    | 'success'
-    | 'failed'
-    | 'user_exists'
-    | 'invalid_data';
+  status: 'idle' | 'in_progress' | 'success' | 'failed' | 'invalid_data';
 }
 
 export const register = async (
@@ -56,22 +58,30 @@ export const register = async (
   formData: FormData,
 ): Promise<RegisterActionState> => {
   try {
-    const validatedData = authFormSchema.parse({
+    const validatedData = registerFormSchema.parse({
       email: formData.get('email'),
       password: formData.get('password'),
     });
 
+    const attempt = await reserveRegistrationAttempt(await headers());
+
+    if (!attempt.allowed) {
+      return { status: 'failed' };
+    }
+
     const [user] = await getUser(validatedData.email);
 
     if (user) {
-      return { status: 'user_exists' } as RegisterActionState;
+      return { status: 'failed' };
     }
+
     await createUser(validatedData.email, validatedData.password);
     await signIn('credentials', {
       email: validatedData.email,
       password: validatedData.password,
       redirect: false,
     });
+    await attempt.release();
 
     return { status: 'success' };
   } catch (error) {

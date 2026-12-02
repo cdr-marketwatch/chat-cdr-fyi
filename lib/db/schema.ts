@@ -9,6 +9,7 @@ import {
   primaryKey,
   foreignKey,
   boolean,
+  integer,
 } from 'drizzle-orm/pg-core';
 
 export const user = pgTable('User', {
@@ -150,3 +151,12 @@ export const suggestion = pgTable(
 );
 
 export type Suggestion = InferSelectModel<typeof suggestion>;
+
+export const authAttempt = pgTable('AuthAttempt', {
+  key: varchar('key', { length: 64 }).primaryKey().notNull(),
+  windowId: uuid('windowId').notNull(),
+  count: integer('count').notNull(),
+  resetAt: timestamp('resetAt').notNull(),
+});
+
+export type AuthAttempt = InferSelectModel<typeof authAttempt>;

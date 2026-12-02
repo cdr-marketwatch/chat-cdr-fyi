@@ -9,6 +9,7 @@ import {
   gte,
   inArray,
   lt,
+  sql,
   type SQL,
 } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
@@ -25,6 +26,7 @@ import {
   vote,
   type DBMessage,
   type Chat,
+  authAttempt,
 } from './schema';
 import type { ArtifactKind } from '@/components/artifact';
 import { generateHashedPassword } from './utils';
@@ -419,6 +421,61 @@ export async function updateChatVisiblityById({
     return await db.update(chat).set({ visibility }).where(eq(chat.id, chatId));
   } catch (error) {
     console.error('Failed to update chat visibility in database');
+    throw error;
+  }
+}
+
+// Counts the attempt before the caller acts on it, so concurrent attempts
+// cannot all observe a count below the limit.
+export async function reserveAuthAttempt({
+  key,
+  windowSeconds,
+}: {
+  key: string;
+  windowSeconds: number;
+}) {
+  try {
+    await db.delete(authAttempt).where(lt(authAttempt.resetAt, sql`now()`));
+
+    const [reserved] = await db
+      .insert(authAttempt)
+      .values({
+        key,
+        windowId: sql`gen_random_uuid()`,
+        count: 1,
+        resetAt: sql`now() + make_interval(secs => ${windowSeconds})`,
+      })
+      .onConflictDoUpdate({
+        target: authAttempt.key,
+        set: {
+          windowId: sql`case when "AuthAttempt"."resetAt" <= now() then excluded."windowId" else "AuthAttempt"."windowId" end`,
+          count: sql`case when "AuthAttempt"."resetAt" <= now() then 1 else "AuthAttempt"."count" + 1 end`,
+          resetAt: sql`case when "AuthAttempt"."resetAt" <= now() then excluded."resetAt" else "AuthAttempt"."resetAt" end`,
+        },
+      })
+      .returning({ count: authAttempt.count, windowId: authAttempt.windowId });
+
+    return reserved;
+  } catch (error) {
+    console.error('Failed to reserve auth attempt in database');
+    throw error;
+  }
+}
+
+export async function releaseAuthAttempt({
+  key,
+  windowId,
+}: {
+  key: string;
+  windowId: string;
+}) {
+  try {
+    return await db
+      .update(authAttempt)
+      .set({ count: sql`greatest("AuthAttempt"."count" - 1, 0)` })
+      .where(and(eq(authAttempt.key, key), eq(authAttempt.windowId, windowId)));
+  } catch (error) {
+    console.error('Failed to release auth attempt in database');
     throw error;
   }
 }

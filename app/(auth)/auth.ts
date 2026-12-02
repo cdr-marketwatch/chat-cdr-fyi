@@ -6,6 +6,7 @@ import { getUser } from '@/lib/db/queries';
 
 import { authConfig } from './auth.config';
 import { DUMMY_PASSWORD } from '@/lib/constants';
+import { reserveSignInAttempt } from './rate-limit';
 
 interface ExtendedSession extends Session {
   user: User;
@@ -21,7 +22,18 @@ export const {
   providers: [
     Credentials({
       credentials: {},
-      async authorize({ email, password }: any) {
+      async authorize({ email, password }: any, request) {
+        if (typeof email !== 'string' || typeof password !== 'string') {
+          return null;
+        }
+
+        const attempt = await reserveSignInAttempt({
+          email,
+          headers: request.headers,
+        });
+
+        if (!attempt.allowed) return null;
+
         const users = await getUser(email);
 
         if (users.length === 0) {
@@ -39,6 +51,8 @@ export const {
         const passwordsMatch = await compare(password, user.password);
 
         if (!passwordsMatch) return null;
+
+        await attempt.release();
 
         return user as any;
       },
