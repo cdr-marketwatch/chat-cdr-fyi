@@ -345,14 +345,21 @@ export async function saveSuggestions({
 
 export async function getSuggestionsByDocumentId({
   documentId,
+  userId,
 }: {
   documentId: string;
+  userId: string;
 }) {
   try {
     return await db
       .select()
       .from(suggestion)
-      .where(and(eq(suggestion.documentId, documentId)));
+      .where(
+        and(
+          eq(suggestion.documentId, documentId),
+          eq(suggestion.userId, userId),
+        ),
+      );
   } catch (error) {
     console.error(
       'Failed to get suggestions by document version from database',
@@ -372,17 +379,24 @@ export async function getMessageById({ id }: { id: string }) {
 
 export async function deleteMessagesByChatIdAfterTimestamp({
   chatId,
+  userId,
   timestamp,
 }: {
   chatId: string;
+  userId: string;
   timestamp: Date;
 }) {
   try {
     const messagesToDelete = await db
       .select({ id: message.id })
       .from(message)
+      .innerJoin(chat, eq(chat.id, message.chatId))
       .where(
-        and(eq(message.chatId, chatId), gte(message.createdAt, timestamp)),
+        and(
+          eq(message.chatId, chatId),
+          eq(chat.userId, userId),
+          gte(message.createdAt, timestamp),
+        ),
       );
 
     const messageIds = messagesToDelete.map((message) => message.id);
@@ -410,13 +424,18 @@ export async function deleteMessagesByChatIdAfterTimestamp({
 
 export async function updateChatVisiblityById({
   chatId,
+  userId,
   visibility,
 }: {
   chatId: string;
+  userId: string;
   visibility: 'private' | 'public';
 }) {
   try {
-    return await db.update(chat).set({ visibility }).where(eq(chat.id, chatId));
+    return await db
+      .update(chat)
+      .set({ visibility })
+      .where(and(eq(chat.id, chatId), eq(chat.userId, userId)));
   } catch (error) {
     console.error('Failed to update chat visibility in database');
     throw error;
