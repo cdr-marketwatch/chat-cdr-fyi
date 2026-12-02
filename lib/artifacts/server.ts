@@ -5,7 +5,11 @@ import { textDocumentHandler } from '@/artifacts/text/server';
 import { ArtifactKind } from '@/components/artifact';
 import { DataStreamWriter } from 'ai';
 import { Document } from '../db/schema';
-import { saveDocument } from '../db/queries';
+import {
+  type DocumentOwnerVersion,
+  saveDocument,
+  saveDocumentVersion,
+} from '../db/queries';
 import { Session } from 'next-auth';
 
 export interface SaveDocumentProps {
@@ -24,6 +28,7 @@ export interface CreateDocumentCallbackProps {
 }
 
 export interface UpdateDocumentCallbackProps {
+  ownerVersion: DocumentOwnerVersion;
   document: Document;
   description: string;
   dataStream: DataStreamWriter;
@@ -65,21 +70,19 @@ export function createDocumentHandler<T extends ArtifactKind>(config: {
     },
     onUpdateDocument: async (args: UpdateDocumentCallbackProps) => {
       const draftContent = await config.onUpdateDocument({
+        ownerVersion: args.ownerVersion,
         document: args.document,
         description: args.description,
         dataStream: args.dataStream,
         session: args.session,
       });
 
-      if (args.session?.user?.id) {
-        await saveDocument({
-          id: args.document.id,
-          title: args.document.title,
-          content: draftContent,
-          kind: config.kind,
-          userId: args.session.user.id,
-        });
-      }
+      await saveDocumentVersion({
+        ownerVersion: args.ownerVersion,
+        title: args.document.title,
+        content: draftContent,
+        kind: config.kind,
+      });
 
       return;
     },
