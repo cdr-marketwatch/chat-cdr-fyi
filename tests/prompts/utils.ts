@@ -1,4 +1,4 @@
-import { CoreMessage, LanguageModelV1StreamPart } from 'ai';
+import type { CoreMessage, LanguageModelV1StreamPart } from 'ai';
 import { TEST_PROMPTS } from './basic';
 
 export function compareMessages(
@@ -55,9 +55,45 @@ const reasoningToDeltas = (text: string): LanguageModelV1StreamPart[] => {
   return deltas;
 };
 
+const finishChunk: LanguageModelV1StreamPart = {
+  type: 'finish',
+  finishReason: 'stop',
+  logprobs: undefined,
+  usage: { completionTokens: 10, promptTokens: 3 },
+};
+
+export const UPDATE_DOCUMENT_PATTERN = /^update-document:([0-9a-fA-F-]{36})$/;
+export const REQUEST_SUGGESTIONS_PATTERN =
+  /^request-suggestions:([0-9a-fA-F-]{36})$/;
+
+export function updateDocumentUserText(documentId: string) {
+  return `update-document:${documentId}`;
+}
+
+export function requestSuggestionsUserText(documentId: string) {
+  return `request-suggestions:${documentId}`;
+}
+
+function messageText(message: CoreMessage | undefined): string {
+  if (!message) return '';
+  if (typeof message.content === 'string') return message.content;
+  if (!Array.isArray(message.content)) return '';
+  return message.content
+    .map((part) => (part.type === 'text' ? part.text : ''))
+    .join('');
+}
+
+function systemText(prompt: CoreMessage[]): string {
+  const system = prompt.find((message) => message.role === 'system');
+  if (!system) return '';
+  return typeof system.content === 'string'
+    ? system.content
+    : messageText(system);
+}
+
 export const getResponseChunksByPrompt = (
   prompt: CoreMessage[],
-  isReasoningEnabled: boolean = false,
+  isReasoningEnabled = false,
 ): Array<LanguageModelV1StreamPart> => {
   const recentMessage = prompt.at(-1);
 
@@ -238,5 +274,76 @@ As we move forward, Silicon Valley continues to reinvent itself. While some pred
     ];
   }
 
-  return [{ type: 'text-delta', textDelta: 'Unknown test prompt!' }];
+  const userText = messageText(recentMessage);
+  const updateDocumentId = userText.match(UPDATE_DOCUMENT_PATTERN)?.[1];
+  if (updateDocumentId) {
+    return [
+      {
+        type: 'tool-call',
+        toolCallId: 'call_update_document',
+        toolName: 'updateDocument',
+        toolCallType: 'function',
+        args: JSON.stringify({
+          id: updateDocumentId,
+          description: 'repeat the current document verbatim',
+        }),
+      },
+      finishChunk,
+    ];
+  }
+
+  const suggestionsDocumentId = userText.match(
+    REQUEST_SUGGESTIONS_PATTERN,
+  )?.[1];
+  if (suggestionsDocumentId) {
+    return [
+      {
+        type: 'tool-call',
+        toolCallId: 'call_request_suggestions',
+        toolName: 'requestSuggestions',
+        toolCallType: 'function',
+        args: JSON.stringify({ documentId: suggestionsDocumentId }),
+      },
+      finishChunk,
+    ];
+  }
+
+  const instructions = systemText(prompt);
+  if (instructions.includes('Improve the following contents of the document')) {
+    return [{ type: 'text-delta', textDelta: instructions }, finishChunk];
+  }
+  if (instructions.includes('Improve the following code snippet')) {
+    return [
+      { type: 'text-delta', textDelta: JSON.stringify({ code: instructions }) },
+      finishChunk,
+    ];
+  }
+  if (instructions.includes('Improve the following spreadsheet')) {
+    return [
+      { type: 'text-delta', textDelta: JSON.stringify({ csv: instructions }) },
+      finishChunk,
+    ];
+  }
+  if (instructions.includes('You are a help writing assistant')) {
+    return [
+      {
+        type: 'text-delta',
+        textDelta: JSON.stringify({
+          elements: [
+            {
+              originalSentence: userText,
+              suggestedSentence: 'rewritten',
+              description: 'echo',
+            },
+          ],
+        }),
+      },
+      finishChunk,
+    ];
+  }
+
+  return [
+    { type: 'text-delta', textDelta: 'Unknown test prompt!' },
+    finishChunk,
+  ];
 };

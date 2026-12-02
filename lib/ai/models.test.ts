@@ -62,6 +62,10 @@ export const titleModel = new MockLanguageModelV1({
 });
 
 export const artifactModel = new MockLanguageModelV1({
+  // Production artifact-model is xai('grok-2-1212'), which uses JSON mode
+  // (supportsStructuredOutputs includes that id). Code, sheet, and suggestion
+  // updates call streamObject and throw before doStream unless this is set.
+  defaultObjectGenerationMode: 'json',
   doGenerate: async () => ({
     rawCall: { rawPrompt: null, rawSettings: {} },
     finishReason: 'stop',
