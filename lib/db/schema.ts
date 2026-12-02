@@ -9,6 +9,8 @@ import {
   primaryKey,
   foreignKey,
   boolean,
+  date,
+  integer,
 } from 'drizzle-orm/pg-core';
 
 export const user = pgTable('User', {
@@ -150,3 +152,15 @@ export const suggestion = pgTable(
 );
 
 export type Suggestion = InferSelectModel<typeof suggestion>;
+
+export const chatRequestBudget = pgTable(
+  'ChatRequestBudget',
+  {
+    key: varchar('key', { length: 64 }).notNull(),
+    day: date('day', { mode: 'string' }).notNull(),
+    count: integer('count').notNull().default(0),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.key, table.day] }),
+  }),
+);

@@ -9,7 +9,9 @@ import {
   gte,
   inArray,
   lt,
+  sql,
   type SQL,
+  TransactionRollbackError,
 } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
@@ -25,6 +27,7 @@ import {
   vote,
   type DBMessage,
   type Chat,
+  chatRequestBudget,
 } from './schema';
 import type { ArtifactKind } from '@/components/artifact';
 import { generateHashedPassword } from './utils';
@@ -404,6 +407,48 @@ export async function deleteMessagesByChatIdAfterTimestamp({
     console.error(
       'Failed to delete messages by id after timestamp from database',
     );
+    throw error;
+  }
+}
+
+/**
+ * Atomically takes one request from every budget, or from none of them.
+ * Returns false when any budget for the current UTC day is already spent.
+ */
+export async function reserveChatRequest({
+  budgets,
+}: {
+  budgets: Array<{ key: string; limit: number }>;
+}): Promise<boolean> {
+  const day = new Date().toISOString().slice(0, 10);
+
+  try {
+    return await db.transaction(async (tx) => {
+      // Budgets are always locked in the caller's order (user, then IP) so
+      // concurrent reservations cannot deadlock.
+      for (const { key, limit } of budgets) {
+        const [reserved] = await tx
+          .insert(chatRequestBudget)
+          .values({ key, day, count: 1 })
+          .onConflictDoUpdate({
+            target: [chatRequestBudget.key, chatRequestBudget.day],
+            set: { count: sql`${chatRequestBudget.count} + 1` },
+            setWhere: sql`${chatRequestBudget.count} < ${limit}`,
+          })
+          .returning({ count: chatRequestBudget.count });
+
+        if (!reserved || reserved.count > limit) {
+          tx.rollback();
+        }
+      }
+
+      return true;
+    });
+  } catch (error) {
+    if (error instanceof TransactionRollbackError) {
+      return false;
+    }
+    console.error('Failed to reserve chat request budget in database');
     throw error;
   }
 }

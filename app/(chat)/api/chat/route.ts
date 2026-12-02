@@ -10,15 +10,20 @@ import { systemPrompt } from '@/lib/ai/prompts';
 import {
   deleteChatById,
   getChatById,
+  getMessagesByChatId,
+  reserveChatRequest,
   saveChat,
   saveMessages,
 } from '@/lib/db/queries';
 import {
+  convertToUIMessages,
   generateUUID,
   getMostRecentUserMessage,
   getTrailingMessageId,
 } from '@/lib/utils';
-import { generateTitleFromUserMessage } from '../../actions';
+import { generateTitleFromUserMessage } from '@/lib/ai/title';
+import { chatBudget, getClientIpKey } from '@/lib/ai/budget';
+import { selectedChatModelSchema, userMessageSchema } from './schema';
 import { createDocument } from '@/lib/ai/tools/create-document';
 import { updateDocument } from '@/lib/ai/tools/update-document';
 import { requestSuggestions } from '@/lib/ai/tools/request-suggestions';
@@ -46,25 +51,76 @@ export async function POST(request: Request) {
       return new Response('Unauthorized', { status: 401 });
     }
 
-    const userMessage = getMostRecentUserMessage(messages);
+    const mostRecentUserMessage = getMostRecentUserMessage(messages);
 
-    if (!userMessage) {
+    if (!mostRecentUserMessage) {
       return new Response('No user message found', { status: 400 });
     }
 
+    const parsedModel = selectedChatModelSchema.safeParse(selectedChatModel);
+    const parsedMessage = userMessageSchema.safeParse(mostRecentUserMessage);
+
+    if (!parsedModel.success || !parsedMessage.success) {
+      return new Response('Invalid request', { status: 400 });
+    }
+
+    const userId = session.user.id;
+    const userMessageParts = parsedMessage.data.parts;
+    const userMessage: UIMessage = {
+      id: parsedMessage.data.id ?? generateUUID(),
+      role: 'user',
+      content: '',
+      parts: userMessageParts,
+      experimental_attachments: parsedMessage.data.experimental_attachments,
+    };
+
+    const userMessageChars = userMessageParts.reduce(
+      (total, part) => total + part.text.length,
+      0,
+    );
+
+    if (userMessageChars > chatBudget.maxUserMessageChars) {
+      return new Response('Message exceeds the character budget', {
+        status: 429,
+      });
+    }
+
     const chat = await getChatById({ id });
+
+    if (chat && chat.userId !== userId) {
+      return new Response('Forbidden', { status: 403 });
+    }
+
+    const reserved = await reserveChatRequest({
+      budgets: [
+        {
+          key: `user:${userId}`,
+          limit: chatBudget.maxRequestsPerUserPerDay,
+        },
+        {
+          key: `ip:${getClientIpKey(request.headers)}`,
+          limit: chatBudget.maxRequestsPerIpPerDay,
+        },
+      ],
+    });
+
+    if (!reserved) {
+      return new Response('Daily chat budget exceeded', { status: 429 });
+    }
 
     if (!chat) {
       const title = await generateTitleFromUserMessage({
         message: userMessage,
       });
 
-      await saveChat({ id, userId: session.user.id, title });
-    } else {
-      if (chat.userId !== session.user.id) {
-        return new Response('Forbidden', { status: 403 });
-      }
+      await saveChat({ id, userId, title });
     }
+
+    // The model sees the stored conversation, not client-supplied history, so
+    // every input it gets was budgeted when it was first sent.
+    const previousMessages = chat
+      ? convertToUIMessages(await getMessagesByChatId({ id }))
+      : [];
 
     await saveMessages({
       messages: [
@@ -82,12 +138,12 @@ export async function POST(request: Request) {
     return createDataStreamResponse({
       execute: (dataStream) => {
         const result = streamText({
-          model: myProvider.languageModel(selectedChatModel),
-          system: systemPrompt({ selectedChatModel }),
-          messages,
+          model: myProvider.languageModel(parsedModel.data),
+          system: systemPrompt({ selectedChatModel: parsedModel.data }),
+          messages: [...previousMessages, userMessage],
           maxSteps: 5,
           experimental_activeTools:
-            selectedChatModel === 'chat-model-reasoning'
+            parsedModel.data === 'chat-model-reasoning'
               ? []
               : [
                   'getWeather',
