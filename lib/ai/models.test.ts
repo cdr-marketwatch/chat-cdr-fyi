@@ -62,6 +62,10 @@ export const titleModel = new MockLanguageModelV1({
 });
 
 export const artifactModel = new MockLanguageModelV1({
+  // grok-2-1212, the model providers.ts selects for artifact-model,
+  // reports json object generation. streamObject refuses to run without it.
+  defaultObjectGenerationMode: 'json',
+  supportsStructuredOutputs: true,
   doGenerate: async () => ({
     rawCall: { rawPrompt: null, rawSettings: {} },
     finishReason: 'stop',
