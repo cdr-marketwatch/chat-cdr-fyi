@@ -9,6 +9,7 @@ import {
   gte,
   inArray,
   lt,
+  sql,
   type SQL,
 } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
@@ -28,6 +29,14 @@ import {
 } from './schema';
 import type { ArtifactKind } from '@/components/artifact';
 import { generateHashedPassword } from './utils';
+import {
+  assertDocumentSize,
+  byteLength,
+  DOCUMENT_RATE_WINDOW_MS,
+  DOCUMENT_SAVES_PER_WINDOW,
+  DOCUMENT_STORAGE_QUOTA_BYTES,
+  DocumentLimitError,
+} from './document-limits';
 
 // Optionally, if not using email/pass login, you can
 // use the Drizzle adapter for Auth.js / NextAuth
@@ -253,19 +262,56 @@ export async function saveDocument({
   content: string;
   userId: string;
 }) {
+  assertDocumentSize({ title, content });
+
+  const incomingBytes = byteLength(content) + byteLength(title);
+
   try {
-    return await db
-      .insert(document)
-      .values({
-        id,
-        title,
-        kind,
-        content,
-        userId,
-        createdAt: new Date(),
-      })
-      .returning();
+    return await db.transaction(async (tx) => {
+      // Serializes this account's saves so concurrent requests cannot all
+      // pass the rate and quota checks before any of them inserts.
+      await tx.execute(
+        sql`select 1 from ${user} where ${user.id} = ${userId} for update`,
+      );
+
+      const now = new Date();
+      const windowStart = new Date(now.getTime() - DOCUMENT_RATE_WINDOW_MS);
+
+      const [usage] = await tx
+        .select({
+          storedBytes: sql<string>`coalesce(sum(coalesce(octet_length(${document.content}), 0) + octet_length(${document.title})), 0)`,
+          recentSaves: sql<string>`count(*) filter (where ${gt(document.createdAt, windowStart)})`,
+        })
+        .from(document)
+        .where(eq(document.userId, userId));
+
+      if (Number(usage?.recentSaves ?? 0) >= DOCUMENT_SAVES_PER_WINDOW) {
+        throw new DocumentLimitError('rate_limited');
+      }
+
+      if (
+        Number(usage?.storedBytes ?? 0) + incomingBytes >
+        DOCUMENT_STORAGE_QUOTA_BYTES
+      ) {
+        throw new DocumentLimitError('quota_exceeded');
+      }
+
+      return await tx
+        .insert(document)
+        .values({
+          id,
+          title,
+          kind,
+          content,
+          userId,
+          createdAt: now,
+        })
+        .returning();
+    });
   } catch (error) {
+    if (error instanceof DocumentLimitError) {
+      throw error;
+    }
     console.error('Failed to save document in database');
     throw error;
   }
