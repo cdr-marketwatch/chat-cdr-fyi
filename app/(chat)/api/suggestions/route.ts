@@ -11,23 +11,31 @@ export async function GET(request: Request) {
 
   const session = await auth();
 
-  if (!session || !session.user) {
+  if (!session?.user?.id) {
     return new Response('Unauthorized', { status: 401 });
   }
+
+  const userId = session.user.id;
 
   const suggestions = await getSuggestionsByDocumentId({
     documentId,
   });
 
-  const [suggestion] = suggestions;
-
-  if (!suggestion) {
+  if (suggestions.length === 0) {
     return Response.json([], { status: 200 });
   }
 
-  if (suggestion.userId !== session.user.id) {
+  if (
+    suggestions.some(
+      (suggestion) =>
+        suggestion.userId !== userId || suggestion.documentUserId !== userId,
+    )
+  ) {
     return new Response('Unauthorized', { status: 401 });
   }
 
-  return Response.json(suggestions, { status: 200 });
+  return Response.json(
+    suggestions.map(({ documentUserId, ...suggestion }) => suggestion),
+    { status: 200 },
+  );
 }

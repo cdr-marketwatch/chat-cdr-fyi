@@ -343,16 +343,64 @@ export async function saveSuggestions({
   }
 }
 
+const suggestionColumns = {
+  id: suggestion.id,
+  documentId: suggestion.documentId,
+  documentCreatedAt: suggestion.documentCreatedAt,
+  originalText: suggestion.originalText,
+  suggestedText: suggestion.suggestedText,
+  description: suggestion.description,
+  isResolved: suggestion.isResolved,
+  userId: suggestion.userId,
+  createdAt: suggestion.createdAt,
+};
+
+const suggestionDocumentJoin = and(
+  eq(document.id, suggestion.documentId),
+  eq(document.createdAt, suggestion.documentCreatedAt),
+);
+
 export async function getSuggestionsByDocumentId({
   documentId,
 }: {
   documentId: string;
-}) {
+}): Promise<Array<Suggestion & { documentUserId: string }>> {
   try {
     return await db
-      .select()
+      .select({ ...suggestionColumns, documentUserId: document.userId })
       .from(suggestion)
-      .where(and(eq(suggestion.documentId, documentId)));
+      .innerJoin(document, suggestionDocumentJoin)
+      .where(eq(suggestion.documentId, documentId));
+  } catch (error) {
+    console.error(
+      'Failed to get suggestions by document version from database',
+    );
+    throw error;
+  }
+}
+
+export async function getSuggestionsByDocumentIdAndUserId({
+  documentId,
+  userId,
+}: {
+  documentId: string;
+  userId: string;
+}): Promise<Array<Suggestion>> {
+  try {
+    // Ownership is enforced in the same statement that reads the rows, so a
+    // suggestion is only returned when the document version it belongs to is
+    // owned by `userId`.
+    return await db
+      .select(suggestionColumns)
+      .from(suggestion)
+      .innerJoin(document, suggestionDocumentJoin)
+      .where(
+        and(
+          eq(suggestion.documentId, documentId),
+          eq(document.userId, userId),
+          eq(suggestion.userId, userId),
+        ),
+      );
   } catch (error) {
     console.error(
       'Failed to get suggestions by document version from database',
