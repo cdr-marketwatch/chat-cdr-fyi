@@ -1,5 +1,10 @@
+import { z } from 'zod';
 import { auth } from '@/app/(auth)/auth';
-import type { ArtifactKind } from '@/components/artifact';
+import {
+  assertDocumentSize,
+  DOCUMENT_REQUEST_MAX_BYTES,
+  DocumentLimitError,
+} from '@/lib/db/document-limits';
 import {
   deleteDocumentsByIdAfterTimestamp,
   getDocumentsById,
@@ -49,12 +54,35 @@ export async function POST(request: Request) {
     return new Response('Unauthorized', { status: 401 });
   }
 
-  const {
-    content,
-    title,
-    kind,
-  }: { content: string; title: string; kind: ArtifactKind } =
-    await request.json();
+  const rawBody = await readBodyWithLimit(request, DOCUMENT_REQUEST_MAX_BYTES);
+
+  if (rawBody === null) {
+    return new Response('Payload too large', { status: 413 });
+  }
+
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(rawBody);
+  } catch {
+    return new Response('Invalid body', { status: 400 });
+  }
+
+  const body = saveDocumentBodySchema.safeParse(parsedBody);
+
+  if (!body.success) {
+    return new Response('Invalid body', { status: 400 });
+  }
+
+  const { content, title, kind } = body.data;
+
+  try {
+    assertDocumentSize({ title, content });
+  } catch (error) {
+    if (error instanceof DocumentLimitError) {
+      return new Response('Payload too large', { status: error.status });
+    }
+    throw error;
+  }
 
   const documents = await getDocumentsById({ id });
 
@@ -66,15 +94,64 @@ export async function POST(request: Request) {
     }
   }
 
-  const document = await saveDocument({
-    id,
-    content,
-    title,
-    kind,
-    userId: session.user.id,
-  });
+  try {
+    const document = await saveDocument({
+      id,
+      content,
+      title,
+      kind,
+      userId: session.user.id,
+    });
 
-  return Response.json(document, { status: 200 });
+    return Response.json(document, { status: 200 });
+  } catch (error) {
+    if (error instanceof DocumentLimitError) {
+      return new Response(
+        error.status === 429 ? 'Too many requests' : 'Storage quota exceeded',
+        { status: error.status },
+      );
+    }
+    throw error;
+  }
+}
+
+const saveDocumentBodySchema = z.object({
+  content: z.string(),
+  title: z.string(),
+  kind: z.enum(['text', 'code', 'image', 'sheet']),
+});
+
+async function readBodyWithLimit(
+  request: Request,
+  maxBytes: number,
+): Promise<string | null> {
+  const declaredLength = Number(request.headers.get('content-length'));
+
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    return null;
+  }
+
+  if (!request.body) {
+    return '';
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Array<Uint8Array> = [];
+  let received = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    received += value.byteLength;
+    if (received > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 export async function DELETE(request: Request) {
